@@ -148,6 +148,22 @@ wss://ktv.example.com/ws?token=<token>&room_id=<room_id>&role=remote
 
 ---
 
+### 電視播放器連線（player 憑證）
+
+電視播放頁需要 `scope=player` 的憑證才能連 WebSocket（只能播放，不能點歌）。兩種取得方式：
+
+**掃碼配對（預設）**：電視不必輸入密碼，由已加入同房間的手機核准。
+
+| 呼叫者 | 端點 | 說明 |
+|---|---|---|
+| 電視 | `POST /api/rooms/{room_id}/pairings` | 回傳 `{code, secret, expires_in}`。`code` 是 6 碼配對碼，放進 QR Code（`/r/{room_id}/remote?pair={code}`）；`secret` 只留在電視上。 |
+| 手機 | `POST /api/rooms/{room_id}/pairings/{code}/approve` | 需要同房間的訪客憑證（或系統管理員）。配對碼失效回 404；猜碼失敗有頻率限制（429）。 |
+| 電視 | `POST /api/rooms/{room_id}/pairings/{code}/claim` body `{secret}` | 輪詢。未核准回 `{status:"pending"}`；核准後回 `{status:"approved", access_token}`，配對隨即作廢；過期回 404，secret 錯誤回 403。 |
+
+配對碼 5 分鐘有效、單次使用，存在後端記憶體（單一 worker），後端重啟後電視會自動換一組新的。
+
+**房間密碼（備用）**：`POST /api/rooms/{room_id}/player-session` body `{password}` → `{access_token}`。沒有密碼的房間電視會直接用空密碼連上。
+
 ### `GET /api/rooms/{room_id}/stats`
 
 取得房間播放統計（用於 Remote 的「房間」頁圖表）。

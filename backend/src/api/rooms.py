@@ -1,5 +1,5 @@
 """Rooms API routes — room management and password-protected creation."""
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -11,6 +11,8 @@ from ktv_pipeline.auth import (
 )
 from ktv_pipeline.deps import get_current_guest
 from ktv_pipeline.auth import is_system_admin, ensure_room_access
+from ktv_pipeline import pairing
+from ktv_pipeline.security import allow_request
 
 
 class AdminVerifyBody(BaseModel):
@@ -327,6 +329,64 @@ def player_session(room_id: str, body: PlayerSessionBody,
         raise HTTPException(status_code=404, detail="Room not found")
     if room.password_hash and not verify_password(body.password, room.password_hash):
         raise HTTPException(status_code=403, detail="Incorrect room password")
-    return {"access_token": create_access_token(
-        guest_id=f"__player__{room_id}", room_id=room_id, scope="player",
-    )}
+    return {"access_token": _player_token(room_id)}
+
+
+# ── 電視掃碼配對（#7）──────────────────────────────────────────────────────
+# 電視顯示 QR Code，已加入房間的手機核准後，電視領取 player 憑證，
+# 不必在電視上輸入房間密碼。見 ktv_pipeline/pairing.py。
+
+class PairingClaimBody(BaseModel):
+    secret: str
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def _player_token(room_id: str) -> str:
+    return create_access_token(guest_id=f"__player__{room_id}", room_id=room_id, scope="player")
+
+
+@router.post("/{room_id}/pairings")
+def create_pairing(room_id: str, request: Request, session: Session = Depends(get_session)):
+    """TV: start a pairing. Returns the public code and the TV-only secret."""
+    if not session.query(Room).filter_by(id=room_id).first():
+        raise HTTPException(status_code=404, detail="Room not found")
+    if not allow_request(("pair-create", _client_ip(request)), 30, 300):
+        raise HTTPException(status_code=429, detail="Too many pairing requests")
+    try:
+        code, secret, ttl = pairing.store.create(room_id)
+    except OverflowError:
+        raise HTTPException(status_code=429, detail="Too many pairing requests")
+    return {"code": code, "secret": secret, "expires_in": ttl}
+
+
+@router.post("/{room_id}/pairings/{code}/claim")
+def claim_pairing(room_id: str, code: str, body: PairingClaimBody, request: Request):
+    """TV: poll until a phone approves; then receive the player token once."""
+    if not allow_request(("pair-claim", _client_ip(request)), 300, 60):
+        raise HTTPException(status_code=429, detail="Too many pairing requests")
+    try:
+        state = pairing.store.claim(room_id, code, body.secret)
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="Pairing secret mismatch")
+    if state is None:
+        raise HTTPException(status_code=404, detail="Pairing expired")
+    if state == "pending":
+        return {"status": "pending"}
+    return {"status": "approved", "access_token": _player_token(room_id)}
+
+
+@router.post("/{room_id}/pairings/{code}/approve")
+def approve_pairing(room_id: str, code: str, request: Request,
+                    payload: dict = Depends(get_current_guest)):
+    """Phone: a guest already in this room lets the TV in."""
+    ensure_room_access(payload, room_id)
+    key = ("pair-approve-fail", _client_ip(request))
+    if not allow_request(key, 20, 300, record=False):
+        raise HTTPException(status_code=429, detail="Too many attempts; try again shortly")
+    if not pairing.store.approve(room_id, code):
+        allow_request(key, 20, 300)
+        raise HTTPException(status_code=404, detail="配對碼已失效，請在電視上重新產生")
+    return {"ok": True}

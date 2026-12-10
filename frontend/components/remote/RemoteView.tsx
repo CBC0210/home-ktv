@@ -6,6 +6,7 @@ import { useWebSocket } from "@/lib/ws";
 import { getRoom, getQueue, getOnlineGuests, setGuestToken, verifyRoomAdmin, joinRoom } from "@/lib/api";
 import type { GuestSession, ServerEvent, ClientCommand } from "@/lib/types";
 import JoinForm from "./JoinForm";
+import PairTvPrompt from "./PairTvPrompt";
 import InstallPrompt from "./InstallPrompt";
 import OnboardingTutorial from "./OnboardingTutorial";
 import NowPlaying from "./NowPlaying";
@@ -96,6 +97,20 @@ export default function RemoteView({ roomId }: Props) {
   const [adminError, setAdminError] = useState<string | null>(null);
   const [adminVerifying, setAdminVerifying] = useState(false);
   const [showTutorial, setShowTutorial] = useState(false);
+  // TV pairing (#7): the TV's QR code opens this page with ?pair=<6 digits>.
+  // Kept across the join form so a phone that has not joined yet can join
+  // first and approve right after.
+  const [pairCode, setPairCode] = useState<string | null>(null);
+  useEffect(() => {
+    const code = new URLSearchParams(window.location.search).get("pair");
+    if (code && /^\d{6}$/.test(code)) setPairCode(code);
+  }, []);
+  const closePairPrompt = useCallback(() => {
+    setPairCode(null);
+    const url = new URL(window.location.href);
+    url.searchParams.delete("pair");
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+  }, []);
 
   const {
     room,
@@ -473,6 +488,10 @@ export default function RemoteView({ roomId }: Props) {
       )}
 
       {/* Admin password modal */}
+      {pairCode && (
+        <PairTvPrompt roomId={roomId} roomName={room?.name || roomId} code={pairCode} onClose={closePairPrompt} />
+      )}
+
       {adminModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-6">
           <div className="bg-[#1a1a1a] border border-white/10 rounded-3xl p-6 w-full max-w-sm shadow-2xl">

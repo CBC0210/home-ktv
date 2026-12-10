@@ -576,3 +576,26 @@ export const removeFavorite = (songId: string) =>
     `/api/library/favorites/${songId}`,
     { method: "DELETE" }
   );
+
+// TV pairing (#7): the TV shows a QR code, a phone already in the room
+// approves it, and the TV then claims a player token with its own secret.
+export interface PairingStart { code: string; secret: string; expires_in: number }
+export type PairingClaim = { status: "pending" } | { status: "approved"; access_token: string };
+
+export const startTvPairing = (roomId: string) =>
+  apiFetch<PairingStart>(`/api/rooms/${encodeURIComponent(roomId)}/pairings`, {
+    method: "POST",
+  });
+
+/** Resolves to null when the pairing expired and a new one is needed. */
+export async function claimTvPairing(roomId: string, code: string, secret: string): Promise<PairingClaim | null> {
+  const res = await fetch(`${apiBase()}/api/rooms/${encodeURIComponent(roomId)}/pairings/${code}/claim`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ secret }),
+  });
+  if (res.status === 404 || res.status === 403) return null;
+  if (!res.ok) throw new Error(`請求失敗（${res.status}）`);
+  return res.json() as Promise<PairingClaim>;
+}
+
+export const approveTvPairing = (roomId: string, code: string) =>
+  apiFetch<{ ok: boolean }>(`/api/rooms/${encodeURIComponent(roomId)}/pairings/${code}/approve`, { method: "POST" });

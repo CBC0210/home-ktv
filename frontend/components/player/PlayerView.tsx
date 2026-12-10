@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useCallback, useState } from "react";
 import QRCode from "react-qr-code";
+import PlayerPairing from "./PlayerPairing";
 import { useKtvStore, THEME_STYLES } from "@/lib/stores";
 import { useWebSocket } from "@/lib/ws";
 import { getQueue, getRoom } from "@/lib/api";
@@ -1176,9 +1177,7 @@ function SystemErrorToast({ message }: { message: string }) {
 export default function PlayerView({ roomId }: Props) {
   const [token, setToken] = useState<string | null>(null);
   const [restored, setRestored] = useState(false);
-  const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   useEffect(() => {
     const saved = localStorage.getItem(`ktv_player_session_${roomId}`);
     if (saved) {
@@ -1193,29 +1192,14 @@ export default function PlayerView({ roomId }: Props) {
   const authFailed = useCallback(() => {
     localStorage.removeItem(`ktv_player_session_${roomId}`);
     setToken(null);
-    setError("連線驗證已失效，請重新輸入房間密碼。");
+    setNotice("連線驗證已失效，請重新連接。");
+  }, [roomId]);
+  const accept = useCallback((t: string) => {
+    localStorage.setItem(`ktv_player_session_${roomId}`, t);
+    setNotice("");
+    setToken(t);
   }, [roomId]);
   if (!restored) return <div className="min-h-screen bg-gray-950 text-white grid place-items-center">載入中…</div>;
   if (token) return <AuthorizedPlayerView roomId={roomId} token={token} onAuthFailed={authFailed} />;
-  return <div className="min-h-screen bg-gray-950 text-white grid place-items-center p-6">
-    <form className="w-full max-w-sm space-y-5" onSubmit={async (e) => {
-      e.preventDefault(); setBusy(true); setError("");
-      try {
-        const res = await fetch(`${apiBase()}/api/rooms/${encodeURIComponent(roomId)}/player-session`, {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password }),
-        });
-        if (!res.ok) throw new Error(res.status === 429 ? "嘗試次數過多，請稍後再試。" : "房間密碼錯誤或暫時無法連線。");
-        const data = await res.json();
-        localStorage.setItem(`ktv_player_session_${roomId}`, data.access_token);
-        setToken(data.access_token); setPassword("");
-      } catch (err) { setError(err instanceof Error ? err.message : "連線失敗，請重試。"); }
-      finally { setBusy(false); }
-    }}>
-      <h1 className="text-2xl font-bold">連接電視播放器</h1>
-      <p className="text-gray-400">輸入 {roomId} 的房間密碼。這台裝置驗證後，重新整理仍可繼續使用。</p>
-      <label className="block">房間密碼<input className="mt-2 w-full rounded-xl bg-gray-800 p-3" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} placeholder="無密碼的房間可直接連接" /></label>
-      {error && <p role="alert" className="text-red-400">{error}</p>}
-      <button disabled={busy} className="w-full rounded-xl bg-violet-600 p-3 disabled:opacity-50">{busy ? "連接中…" : "連接播放器"}</button>
-    </form>
-  </div>;
+  return <PlayerPairing roomId={roomId} notice={notice} onToken={accept} />;
 }
