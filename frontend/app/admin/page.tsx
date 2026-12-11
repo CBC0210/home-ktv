@@ -34,6 +34,7 @@ import {
   adminPreloadSonglist,
   type SonglistInfo,
 } from "@/lib/api";
+import { shareOrigin } from "@/lib/endpoint";
 
 // ── Login Screen ───────────────────────────────────────────────────────────────
 
@@ -100,7 +101,7 @@ function RoomsTab() {
   const [copied, setCopied] = useState<string | null>(null);
 
   async function copyLink(key: string, path: string) {
-    const url = `${window.location.origin}${path}`;
+    const url = `${shareOrigin()}${path}`;
     try {
       await navigator.clipboard.writeText(url);
     } catch {

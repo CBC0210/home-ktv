@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import QRCode from "react-qr-code";
-import { apiBase } from "@/lib/endpoint";
+import { apiBase, shareOrigin } from "@/lib/endpoint";
 import { claimTvPairing, getRoom, startTvPairing } from "@/lib/api";
 
 const POLL_MS = 2000;
@@ -56,7 +56,7 @@ export default function PlayerPairing({ roomId, notice, onToken }: Props) {
         }
         const p = await startTvPairing(roomId);
         if (cancelled) return;
-        setPair({ code: p.code, url: `${window.location.origin}/r/${roomId}/remote?pair=${p.code}` });
+        setPair({ code: p.code, url: `${shareOrigin()}/r/${roomId}/remote?pair=${p.code}` });
         poll(p.code, p.secret);
       } catch {
         if (cancelled) return;

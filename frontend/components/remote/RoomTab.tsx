@@ -6,6 +6,7 @@ import { requestPwaInstall, usePwaInstall } from "@/lib/pwa-install";
 
 // Recharts lazy import
 import { PieChart, Pie, Cell, Tooltip as ReTooltip, BarChart, Bar, XAxis, YAxis, Cell as BarCell } from "recharts";
+import { shareOrigin } from "@/lib/endpoint";
 
 interface Props {
   room: { id: string; name: string; has_password: boolean };
@@ -167,7 +168,7 @@ export default function RoomTab({ room, session, guests, onLeave, adminMode = fa
 
   const roomUrl =
     typeof window !== "undefined"
-      ? `${window.location.origin}/r/${room.id}/remote`
+      ? `${shareOrigin()}/r/${room.id}/remote`
       : `/r/${room.id}/remote`;
 
   useEffect(() => {

@@ -15,12 +15,33 @@
 const ENV_URL = (process.env.NEXT_PUBLIC_API_URL ?? "").trim().replace(/\/+$/, "");
 const API_PORT = (process.env.NEXT_PUBLIC_API_PORT ?? "8000").trim();
 
+// Private/LAN hostnames: when the page itself was opened this way (e.g. the TV
+// browser at http://192.168.x.x:3002), talk to the backend directly on the
+// LAN even if NEXT_PUBLIC_API_URL points at a tunnel. Otherwise every video
+// and audio byte would leave the house, hit Cloudflare and come back, capped
+// by the home uplink — which made playback stutter at song start.
+const LAN_HOST_RE =
+  /^(localhost|127(?:\.\d{1,3}){3}|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|169\.254(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|[A-Za-z0-9-]+\.local)$/;
+
+export function isLanHost(hostname: string): boolean {
+  return LAN_HOST_RE.test(hostname);
+}
+
 export function apiBase(): string {
-  if (ENV_URL) return ENV_URL;
-  if (typeof window !== "undefined") {
+  if (typeof window !== "undefined" && (!ENV_URL || isLanHost(window.location.hostname))) {
     return `${window.location.protocol}//${window.location.hostname}:${API_PORT}`;
   }
-  return "";
+  return ENV_URL;
+}
+
+/**
+ * Origin to put in links/QR codes meant for other devices (phones). Uses the
+ * public origin when configured, so a phone on mobile data can still join
+ * even when the TV page was opened via its LAN address.
+ */
+export function shareOrigin(): string {
+  if (ENV_URL) return ENV_URL;
+  return typeof window !== "undefined" ? window.location.origin : "";
 }
 
 export function wsBase(): string {
