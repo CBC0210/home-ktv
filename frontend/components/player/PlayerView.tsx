@@ -14,6 +14,11 @@ interface Props {
   roomId: string;
 }
 
+// Seconds of video and stems to buffer before a song starts, and the longest
+// we hold the start waiting for them.
+const START_BUFFER_SEC = 4;
+const START_BUFFER_MAX_WAIT_MS = 10_000;
+
 const STAGE_LABELS: Record<string, string> = {
   pending: "排隊中",
   processing: "處理中",
@@ -614,6 +619,41 @@ function AuthorizedPlayerView({ roomId, token, onAuthFailed }: Props & { token: 
 
     syncVolumes(playbackRef.current.main_volume, playbackRef.current.vocal_volume);
 
+    // Don't start on the first `canplay`: over the Cloudflare Tunnel that
+    // fires with well under a second buffered, and the separately-fetched
+    // vocal/instrumental tracks are usually not ready yet, so the opening
+    // stutters and the audio has to snap into sync. Wait until the video and
+    // both stems have a few seconds buffered (capped, so a slow link still
+    // starts eventually).
+    let startTimer: number | null = null;
+    const startedAt = performance.now();
+    const bufferedAhead = (el: HTMLMediaElement) => {
+      const t = el.currentTime;
+      const b = el.buffered;
+      for (let i = 0; i < b.length; i++) {
+        if (b.start(i) <= t + 0.25 && b.end(i) > t) return b.end(i) - t;
+      }
+      return 0;
+    };
+    const mediaReady = (el: HTMLMediaElement | null) =>
+      !el ||
+      el.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA ||
+      bufferedAhead(el) >= START_BUFFER_SEC ||
+      (Number.isFinite(el.duration) && bufferedAhead(el) >= el.duration - el.currentTime - 0.25);
+    const startWhenBuffered = () => {
+      startTimer = null;
+      const stemsReady = orig || (mediaReady(vocal) && mediaReady(instr));
+      const waited = performance.now() - startedAt;
+      if (!(mediaReady(video) && stemsReady) && waited < START_BUFFER_MAX_WAIT_MS) {
+        startTimer = window.setTimeout(startWhenBuffered, 200);
+        return;
+      }
+      if (waited > 500) {
+        console.info(`[Player] start buffered ${bufferedAhead(video).toFixed(1)}s after ${Math.round(waited)}ms`);
+      }
+      video.play().catch(() => setAudioBlocked(true));
+    };
+
     const handleCanPlay = () => {
       if (!audioUnlockedRef.current) {
         // Audio not unlocked yet — keep the song PAUSED at 0 and show the
@@ -623,7 +663,7 @@ function AuthorizedPlayerView({ roomId, token, onAuthFailed }: Props & { token: 
         setAudioBlocked(true);
         return;
       }
-      video.play().catch(() => setAudioBlocked(true));
+      startWhenBuffered();
     };
     video.addEventListener("canplay", handleCanPlay, { once: true });
 
@@ -742,6 +782,7 @@ function AuthorizedPlayerView({ roomId, token, onAuthFailed }: Props & { token: 
     video.addEventListener("timeupdate", handleTimeUpdate);
 
     return () => {
+      if (startTimer !== null) window.clearTimeout(startTimer);
       video.removeEventListener("canplay", handleCanPlay);
       video.removeEventListener("playing", handlePlaying);
       video.removeEventListener("ended", handleEnded);
@@ -833,6 +874,7 @@ function AuthorizedPlayerView({ roomId, token, onAuthFailed }: Props & { token: 
         className={`absolute inset-0 w-full h-full object-contain ${isPlaying ? "" : "invisible pointer-events-none"}`}
         playsInline
         muted
+        preload="auto"
       />
       <audio ref={vocalRef} preload="auto" className="hidden" />
       <audio ref={instrRef} preload="auto" className="hidden" />

@@ -1,14 +1,13 @@
 """HLS / raw audio streaming endpoint — serves processed song files with range-request support."""
 import logging
 import os
-import re
 import asyncio
 import subprocess
 from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Depends, Request
-from fastapi.responses import StreamingResponse, Response
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -51,6 +50,25 @@ async def _ensure_opus(wav_path: Path) -> Optional[Path]:
 
 
 router = APIRouter(prefix="/songs", tags=["streaming"])
+
+# Processed media never changes in place except on a deliberate reprocess, so
+# let browsers (the player's next-song preload) and the Cloudflare edge keep
+# it for a while; ETag/Last-Modified from FileResponse handle revalidation.
+_MEDIA_CACHE_CONTROL = "public, max-age=3600"
+
+
+def _media_file_response(path: Path, media_type: str) -> FileResponse:
+    """Serve a media file with Range, ETag and caching handled by Starlette.
+
+    FileResponse reads in a worker thread with large chunks, so a slow HDD or
+    a slow client never blocks the event loop, and a plain GET (no Range) is
+    as fast as a ranged one.
+    """
+    return FileResponse(
+        path,
+        media_type=media_type,
+        headers={"Cache-Control": _MEDIA_CACHE_CONTROL},
+    )
 
 
 def get_session():
@@ -97,33 +115,6 @@ def _stream_song_status(song_id: str) -> str:
         if not song:
             raise HTTPException(status_code=404, detail="Song not found")
         return song.status
-
-
-# ── Range request helpers ───────────────────────────────────────────────────
-
-async def _stream_file_range(path: Path, start: int, end: int):
-    """Stream a byte range of a file (for HTTP Range requests)."""
-    with open(path, "rb") as f:
-        f.seek(start)
-        remaining = end - start + 1
-        while remaining > 0:
-            chunk_size = min(64 * 1024, remaining)
-            data = f.read(chunk_size)
-            if not data:
-                break
-            yield data
-            remaining -= len(data)
-
-
-def _parse_range(range_header: str, file_size: int) -> tuple[int, int]:
-    """Parse 'bytes=start-end' into (start, end) inclusive."""
-    m = re.match(r"bytes=(\d+)-(\d*)", range_header)
-    if not m:
-        return 0, file_size - 1
-    start = int(m.group(1))
-    end = int(m.group(2)) if m.group(2) else file_size - 1
-    end = min(end, file_size - 1)
-    return start, end
 
 
 # ── Routes ───────────────────────────────────────────────────────────────────
@@ -179,30 +170,7 @@ async def serve_video_file(
     if not video_path.exists():
         raise HTTPException(status_code=404, detail="Video file not found")
 
-    file_size = video_path.stat().st_size
-    range_header = request.headers.get("range")
-
-    if range_header:
-        start, end = _parse_range(range_header, file_size)
-        return StreamingResponse(
-            _stream_file_range(video_path, start, end),
-            media_type="video/mp4",
-            status_code=206,
-            headers={
-                "Content-Range": f"bytes {start}-{end}/{file_size}",
-                "Accept-Ranges": "bytes",
-                "Content-Length": str(end - start + 1),
-            },
-        )
-    else:
-        return StreamingResponse(
-            video_path.open("rb"),
-            media_type="video/mp4",
-            headers={
-                "Accept-Ranges": "bytes",
-                "Content-Length": str(file_size),
-            },
-        )
+    return _media_file_response(video_path, "video/mp4")
 
 
 @router.get("/{song_id}/audio/{filename}")
@@ -243,30 +211,7 @@ async def serve_audio_file(
     else:
         raise HTTPException(status_code=404, detail=f"File '{filename}' not found")
 
-    file_size = audio_path.stat().st_size
-    range_header = request.headers.get("range")
-
-    if range_header:
-        start, end = _parse_range(range_header, file_size)
-        return StreamingResponse(
-            _stream_file_range(audio_path, start, end),
-            media_type=media_type,
-            status_code=206,
-            headers={
-                "Content-Range": f"bytes {start}-{end}/{file_size}",
-                "Accept-Ranges": "bytes",
-                "Content-Length": str(end - start + 1),
-            },
-        )
-    else:
-        return StreamingResponse(
-            audio_path.open("rb"),
-            media_type=media_type,
-            headers={
-                "Accept-Ranges": "bytes",
-                "Content-Length": str(file_size),
-            },
-        )
+    return _media_file_response(audio_path, media_type)
 
 
 @router.get("/{song_id}/lyrics.txt")

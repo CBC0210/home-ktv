@@ -3,6 +3,9 @@
 from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from pathlib import Path
+
+from fastapi.responses import FileResponse
 
 import pytest
 
@@ -33,8 +36,8 @@ async def test_audio_closes_db_before_returning_stream(tmp_path, monkeypatch):
 
     response = await streaming.serve_audio_file(song_id, "vocals.wav", request)
 
+    # The DB session is released before the (possibly long) file body is
+    # sent; Range handling itself is covered end-to-end in test_streaming.
     assert state["open"] is False
-    assert response.status_code == 206
-    chunks = [chunk async for chunk in response.body_iterator]
-    assert b"".join(chunks) == b"OggS"
-    assert state["open"] is False
+    assert isinstance(response, FileResponse)
+    assert Path(response.path) == audio

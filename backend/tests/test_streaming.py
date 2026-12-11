@@ -134,28 +134,61 @@ class TestHLSServing:
         assert response.status_code == 404
 
 
-class TestRangeRequestParsing:
-    """Unit tests for the range header parsing logic."""
+class TestMediaFileServing:
+    """video.mp4 / audio files: Range, full GET and cache headers."""
 
-    def test_parse_valid_range(self):
-        from api.streaming import _parse_range
-        start, end = _parse_range("bytes=0-1023", 4096)
-        assert start == 0
-        assert end == 1023
+    SONG_ID = "streamtest01"
 
-    def test_parse_range_with_end_omitted(self):
-        from api.streaming import _parse_range
-        start, end = _parse_range("bytes=1000-", 4096)
-        assert start == 1000
-        assert end == 4095  # file_size - 1
+    @pytest.fixture
+    def ready_song(self, tmp_path, monkeypatch):
+        from api import streaming
+        from ktv_pipeline.database import get_db_session
+        from ktv_pipeline.models import Song
 
-    def test_parse_range_clamped_to_file_size(self):
-        from api.streaming import _parse_range
-        start, end = _parse_range("bytes=0-9999", 1024)
-        assert end == 1023  # clamped to file size - 1
+        monkeypatch.setattr(streaming.settings, "media_root_dir", tmp_path)
+        video = tmp_path / "media" / self.SONG_ID / "video.mp4"
+        video.parent.mkdir(parents=True)
+        # Binary payload full of newlines: a line-iterated file body would
+        # still be correct, this checks the bytes come back intact.
+        payload = bytes(range(256)) * 4096 + b"\n" * 1000
+        video.write_bytes(payload)
+        stems = tmp_path / "cache" / "demucs" / self.SONG_ID
+        stems.mkdir(parents=True)
+        (stems / "no_vocals.opus").write_bytes(b"OggS" + b"x" * 5000)
 
-    def test_parse_range_invalid_returns_full(self):
-        from api.streaming import _parse_range
-        start, end = _parse_range("invalid-range", 4096)
-        assert start == 0
-        assert end == 4095
+        with get_db_session() as session:
+            session.merge(Song(id=self.SONG_ID, title="t", status="ready"))
+            session.commit()
+        yield payload
+        with get_db_session() as session:
+            song = session.get(Song, self.SONG_ID)
+            if song:
+                session.delete(song)
+                session.commit()
+
+    def test_full_get_returns_whole_file_with_cache_headers(self, client, ready_song):
+        r = client.get(f"/songs/{self.SONG_ID}/video.mp4")
+        assert r.status_code == 200
+        assert r.content == ready_song
+        assert r.headers["accept-ranges"] == "bytes"
+        assert "max-age" in r.headers["cache-control"]
+        assert r.headers.get("etag")
+        assert r.headers.get("last-modified")
+
+    def test_range_request_returns_partial_content(self, client, ready_song):
+        r = client.get(f"/songs/{self.SONG_ID}/video.mp4", headers={"Range": "bytes=100-1123"})
+        assert r.status_code == 206
+        assert r.content == ready_song[100:1124]
+        assert r.headers["content-range"] == f"bytes 100-1123/{len(ready_song)}"
+
+    def test_open_ended_range(self, client, ready_song):
+        r = client.get(f"/songs/{self.SONG_ID}/video.mp4", headers={"Range": "bytes=1000-"})
+        assert r.status_code == 206
+        assert r.content == ready_song[1000:]
+
+    def test_audio_serves_opus_with_range(self, client, ready_song):
+        r = client.get(f"/songs/{self.SONG_ID}/audio/no_vocals.wav", headers={"Range": "bytes=0-3"})
+        assert r.status_code == 206
+        assert r.content == b"OggS"
+        assert r.headers["content-type"].startswith("audio/ogg")
+        assert "max-age" in r.headers["cache-control"]
