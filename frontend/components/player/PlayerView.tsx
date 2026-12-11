@@ -6,7 +6,7 @@ import PlayerPairing from "./PlayerPairing";
 import { useKtvStore, THEME_STYLES } from "@/lib/stores";
 import { useWebSocket } from "@/lib/ws";
 import { getQueue, getRoom } from "@/lib/api";
-import { apiBase } from "@/lib/endpoint";
+import { apiBase, shareOrigin } from "@/lib/endpoint";
 import type { ServerEvent } from "@/lib/types";
 import SubtitleLayer from "./SubtitleLayer";
 
@@ -136,7 +136,7 @@ function AuthorizedPlayerView({ roomId, token, onAuthFailed }: Props & { token: 
   }, []);
 
   useEffect(() => {
-    setRemoteUrl(window.location.origin + `/r/${roomId}/remote`);
+    setRemoteUrl(shareOrigin() + `/r/${roomId}/remote`);
   }, [roomId]);
 
   // Fullscreen is opt-in because desktop browsers (especially on macOS) do
